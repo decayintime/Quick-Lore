@@ -39,7 +39,7 @@
 1. Open **Settings → Extensions** in Lumiverse.
 2. Click **Install from URL** and paste:
    ```text
-   https://github.com/decayintime/QuickLore-Lumiverse
+   https://github.com/decayintime/Quick-Lore.git
    ```
 3. Approve the permissions (`world_books`, `characters`, `personas`, `chats`).
 4. Tap the **Book** icon in your **Chat Composer**!
