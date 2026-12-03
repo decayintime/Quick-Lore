@@ -1,0 +1,18 @@
+{
+"version": "1.0.0",
+"name": "Quick Lore",
+"identifier": "quick_lore",
+"author": "decayintime",
+"github": "https://github.com/decayintime/QuickLore-Lumiverse",
+"homepage": "https://github.com/decayintime/QuickLore-Lumiverse",
+"description": "Quick Lorebook / World Book manager right in your Chat Composer: attach or swap Character, Persona, Chat & Global lorebooks, toggle entries, see what's firing live, and quick-edit mid-RP.",
+"permissions": [
+"world_books",
+"characters",
+"personas",
+"chats"
+],
+"entry_backend": "dist/backend.js",
+"entry_frontend": "dist/frontend.js",
+"minimum_lumiverse_version": "1.0.0"
+}
