@@ -1,5 +1,5 @@
 /**
- * Quick Lore — Lumiverse Spindle Backend
+ * Quick Lore — Lumiverse Spindle Backend (v1.0.1)
  *
  * Provides fast, composer-first Lorebook / World Book management across all 4
  * Lumiverse scopes:
@@ -8,10 +8,8 @@
  *  - Active Chat (`chat.metadata.chat_world_book_ids`)
  *  - Global (`spindle.world_books.getGlobal / activateGlobal / deactivateGlobal`)
  *
- * Plus full entry listing, 1-tap enable/disable & constant toggles, quick-edit,
- * quick-create, and live `getActivated(chatId)` firing indicators.
- *
- * Operator-scoped safe: forwards `userId` and replies via `frontendSessionId`.
+ * Operator-scoped safe: forwards `userId` on EVERY read and mutation call
+ * and replies strictly to the requesting `frontendSessionId`.
  */
 
 declare const spindle: any;
@@ -41,6 +39,28 @@ function replyTo(payload: Record<string, unknown>, userId?: string, frontendSess
 }
 
 /**
+ * Operator-scoped safe call wrapper: passes `userId` as a trailing string
+ * argument first, and falls back to `{ userId }` if the host method expects
+ * an options object instead.
+ */
+async function callWithUser<T>(
+  fn: (...args: any[]) => Promise<T>,
+  baseArgs: any[],
+  userId?: string,
+): Promise<T> {
+  if (!userId) return fn(...baseArgs);
+  try {
+    return await fn(...baseArgs, userId);
+  } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (msg.includes('userId') || msg.includes('operator-scoped')) {
+      return await fn(...baseArgs, { userId });
+    }
+    throw err;
+  }
+}
+
+/**
  * Paginate through a Lumiverse list({ limit, offset, userId? }) endpoint.
  */
 async function listAll<T>(
@@ -63,21 +83,25 @@ async function listAll<T>(
 }
 
 /**
- * Safely read the active persona (handles both user-scoped and operator-scoped signatures).
+ * Safely read the active persona.
  */
 async function getActivePersona(userId?: string): Promise<any | null> {
   const uOpt = userId ? { userId } : {};
   try {
-    const active = userId
-      ? await spindle.personas.getActive(userId).catch(() => spindle.personas.getActive())
-      : await spindle.personas.getActive();
+    const active = await callWithUser(
+      (...a) => spindle.personas.getActive(...a),
+      [],
+      userId,
+    );
     if (active) return active;
   } catch {}
 
   try {
-    const def = userId
-      ? await spindle.personas.getDefault(userId).catch(() => spindle.personas.getDefault())
-      : await spindle.personas.getDefault();
+    const def = await callWithUser(
+      (...a) => spindle.personas.getDefault(...a),
+      [],
+      userId,
+    );
     if (def) return def;
   } catch {}
 
@@ -94,9 +118,11 @@ async function getActivePersona(userId?: string): Promise<any | null> {
  */
 async function getGlobalIds(userId?: string): Promise<string[]> {
   try {
-    const ids = userId
-      ? await spindle.world_books.getGlobal(userId).catch(() => spindle.world_books.getGlobal())
-      : await spindle.world_books.getGlobal();
+    const ids = await callWithUser(
+      (...a) => spindle.world_books.getGlobal(...a),
+      [],
+      userId,
+    );
     return Array.isArray(ids) ? ids.map(String) : [];
   } catch {
     return [];
@@ -104,7 +130,7 @@ async function getGlobalIds(userId?: string): Promise<string[]> {
 }
 
 /**
- * Extract attached world book IDs from a CharacterDTO (supports both top-level and extensions).
+ * Extract attached world book IDs from a CharacterDTO.
  */
 function getCharBookIds(char: any): string[] {
   if (!char || typeof char !== 'object') return [];
@@ -150,7 +176,9 @@ async function loadOverview(chatId: string, userId?: string) {
   let character: any = null;
 
   if (chatId) {
-    try { chat = await spindle.chats.get(chatId); } catch {}
+    try {
+      chat = await callWithUser((...a) => spindle.chats.get(...a), [chatId], userId);
+    } catch {}
     if (!chat) {
       try {
         const chats = await listAll<any>((o) => spindle.chats.list(o), uOpt, 200);
@@ -160,7 +188,9 @@ async function loadOverview(chatId: string, userId?: string) {
 
     if (chat?.character_id) {
       const cid = String(chat.character_id);
-      try { character = await spindle.characters.get(cid); } catch {}
+      try {
+        character = await callWithUser((...a) => spindle.characters.get(...a), [cid], userId);
+      } catch {}
       if (!character) {
         try {
           const chars = await listAll<any>((o) => spindle.characters.list(o), uOpt, 200);
@@ -170,13 +200,14 @@ async function loadOverview(chatId: string, userId?: string) {
     }
   }
 
-  // Query which entries are currently firing in this chat (optional — safe fallback to [])
   let activatedEntries: Array<{ id: string; bookId?: string; bookSource?: string; source?: string }> = [];
   if (chatId && typeof spindle.world_books?.getActivated === 'function') {
     try {
-      const act = userId
-        ? await spindle.world_books.getActivated(chatId, userId).catch(() => spindle.world_books.getActivated(chatId))
-        : await spindle.world_books.getActivated(chatId);
+      const act = await callWithUser(
+        (...a) => spindle.world_books.getActivated(...a),
+        [chatId],
+        userId,
+      );
       if (Array.isArray(act)) {
         activatedEntries = act.map((e: any) => ({
           id: String(e.id || ''),
@@ -274,14 +305,18 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
         const bookId = String(payload.bookId || '');
         if (!charId || !bookId) throw new Error('Missing character or book ID.');
 
-        const char = await spindle.characters.get(charId);
+        const char = await callWithUser((...a) => spindle.characters.get(...a), [charId], userId);
         if (!char) throw new Error('Character not found.');
         const current = getCharBookIds(char);
         const next = current.includes(bookId)
           ? current.filter((id) => id !== bookId)
           : [...current, bookId];
 
-        await spindle.characters.update(charId, { world_book_ids: next });
+        await callWithUser(
+          (...a) => spindle.characters.update(...a),
+          [charId, { world_book_ids: next }],
+          userId,
+        );
         const overview = await loadOverview(chatId, userId);
         ok(overview);
         break;
@@ -293,7 +328,11 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
         const bookId = payload.bookId ? String(payload.bookId) : null;
         if (!personaId) throw new Error('No active persona found.');
 
-        await spindle.personas.update(personaId, { attached_world_book_id: bookId });
+        await callWithUser(
+          (...a) => spindle.personas.update(...a),
+          [personaId, { attached_world_book_id: bookId }],
+          userId,
+        );
         const overview = await loadOverview(chatId, userId);
         ok(overview);
         break;
@@ -304,7 +343,7 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
         const bookId = String(payload.bookId || '');
         if (!chatId || !bookId) throw new Error('Open a chat first to attach a chat lorebook.');
 
-        const chat = await spindle.chats.get(chatId);
+        const chat = await callWithUser((...a) => spindle.chats.get(...a), [chatId], userId);
         if (!chat) throw new Error('Chat not found.');
         const current = getChatBookIds(chat);
         const next = current.includes(bookId)
@@ -312,9 +351,11 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
           : [...current, bookId];
 
         const prevMeta = chat.metadata && typeof chat.metadata === 'object' ? chat.metadata : {};
-        await spindle.chats.update(chatId, {
-          metadata: { ...prevMeta, chat_world_book_ids: next },
-        });
+        await callWithUser(
+          (...a) => spindle.chats.update(...a),
+          [chatId, { metadata: { ...prevMeta, chat_world_book_ids: next } }],
+          userId,
+        );
         const overview = await loadOverview(chatId, userId);
         ok(overview);
         break;
@@ -327,17 +368,9 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
 
         const globals = await getGlobalIds(userId);
         if (globals.includes(bookId)) {
-          if (userId) {
-            await spindle.world_books.deactivateGlobal(bookId, userId).catch(() => spindle.world_books.deactivateGlobal(bookId));
-          } else {
-            await spindle.world_books.deactivateGlobal(bookId);
-          }
+          await callWithUser((...a) => spindle.world_books.deactivateGlobal(...a), [bookId], userId);
         } else {
-          if (userId) {
-            await spindle.world_books.activateGlobal(bookId, userId).catch(() => spindle.world_books.activateGlobal(bookId));
-          } else {
-            await spindle.world_books.activateGlobal(bookId);
-          }
+          await callWithUser((...a) => spindle.world_books.activateGlobal(...a), [bookId], userId);
         }
         const overview = await loadOverview(chatId, userId);
         ok(overview);
@@ -358,7 +391,11 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
           patch.key = payload.key.map((k: unknown) => String(k || '').trim()).filter(Boolean);
         }
 
-        await spindle.world_books.entries.update(entryId, patch);
+        await callWithUser(
+          (...a) => spindle.world_books.entries.update(...a),
+          [entryId, patch],
+          userId,
+        );
         const entries = bookId ? await loadEntries(bookId, userId) : [];
         ok({ bookId, entries });
         break;
@@ -377,13 +414,11 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
 
         if (!content) throw new Error('Entry content cannot be empty.');
 
-        await spindle.world_books.entries.create(bookId, {
-          comment,
-          key: keys,
-          content,
-          constant,
-          disabled: false,
-        });
+        await callWithUser(
+          (...a) => spindle.world_books.entries.create(...a),
+          [bookId, { comment, key: keys, content, constant, disabled: false }],
+          userId,
+        );
         const entries = await loadEntries(bookId, userId);
         ok({ bookId, entries });
         break;
@@ -394,7 +429,11 @@ spindle.onFrontendMessage(async (payload: any, userId?: string, frontendSessionI
         const bookId = String(payload.bookId || '');
         if (!entryId) throw new Error('Missing entry ID.');
 
-        await spindle.world_books.entries.delete(entryId);
+        await callWithUser(
+          (...a) => spindle.world_books.entries.delete(...a),
+          [entryId],
+          userId,
+        );
         const entries = bookId ? await loadEntries(bookId, userId) : [];
         ok({ bookId, entries });
         break;
